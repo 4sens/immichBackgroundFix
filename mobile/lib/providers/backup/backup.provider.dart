@@ -6,6 +6,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/constants/constants.dart';
 import 'package:immich_mobile/domain/models/album/local_album.model.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
+import 'package:immich_mobile/domain/models/config/backup_config.dart';
 import 'package:immich_mobile/domain/services/upload_handover.service.dart';
 import 'package:immich_mobile/extensions/platform_extensions.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
@@ -87,6 +88,7 @@ class BackupNotifier extends StateNotifier<BackupState> {
   Future<void>? _activeRun;
   bool _isRerunRequested = false;
   bool _isHandedOver = false;
+  bool _isFinishingStartedUploads = false;
   DateTime? _lastHandoverUpdate;
 
   static const _handoverUpdateInterval = Duration(seconds: 1);
@@ -185,8 +187,9 @@ class BackupNotifier extends StateNotifier<BackupState> {
           onError: _handleForegroundBackupError,
           onICloudProgress: _handleICloudProgress,
         ),
+        canStartNext: () => !_isFinishingStartedUploads,
       );
-    } while (_isRerunRequested && !cancelToken.isCompleted && mounted);
+    } while (_isRerunRequested && !_isFinishingStartedUploads && !cancelToken.isCompleted && mounted);
   }
 
   void stopForegroundBackup({required String reason}) {
@@ -208,11 +211,12 @@ class BackupNotifier extends StateNotifier<BackupState> {
     } catch (_) {}
   }
 
-  Future<bool> continueInBackground() async {
-    if (!CurrentPlatform.isAndroid || _activeRun == null) {
+  Future<bool> continueInBackground(LeaveAppUploadMode mode) async {
+    if (!CurrentPlatform.isAndroid || _activeRun == null || mode == LeaveAppUploadMode.stop) {
       return false;
     }
 
+    _isFinishingStartedUploads = mode == LeaveAppUploadMode.finishCurrent;
     if (_isHandedOver) {
       return true;
     }
@@ -226,16 +230,22 @@ class BackupNotifier extends StateNotifier<BackupState> {
     );
     if (!isStarted) {
       _isHandedOver = false;
+      _isFinishingStartedUploads = false;
       return false;
     }
 
-    _logger.info("Foreground backup continues in the background");
+    _logger.info(
+      _isFinishingStartedUploads
+          ? "Uploads in progress continue in the background, the rest is left to background backup"
+          : "Foreground backup continues in the background",
+    );
     return true;
   }
 
   void returnToForeground() => _endHandover();
 
   void _endHandover() {
+    _isFinishingStartedUploads = false;
     if (!_isHandedOver) {
       return;
     }

@@ -3,9 +3,10 @@ import 'package:immich_ui/extensions/build_context_extensions.dart';
 
 class SettingsRadioGroup<T> {
   final String title;
+  final String? subtitle;
   final T value;
 
-  const SettingsRadioGroup({required this.title, required this.value});
+  const SettingsRadioGroup({required this.title, this.subtitle, required this.value});
 }
 
 class SettingsRadioListTile<T> extends StatelessWidget {
@@ -28,6 +29,14 @@ class SettingsRadioListTile<T> extends StatelessWidget {
                 dense: true,
                 activeColor: context.primaryColor,
                 title: Text(g.title, style: context.textTheme.bodyLarge?.copyWith(fontWeight: FontWeight.w500)),
+                subtitle: g.subtitle == null
+                    ? null
+                    : Text(
+                        g.subtitle!,
+                        style: context.textTheme.bodyMedium?.copyWith(
+                          color: context.textTheme.bodyMedium?.color?.withAlpha(215),
+                        ),
+                      ),
                 value: g.value,
                 controlAffinity: ListTileControlAffinity.trailing,
               ),

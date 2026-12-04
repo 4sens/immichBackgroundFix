@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/domain/models/album/local_album.model.dart';
 import 'package:immich_mobile/domain/models/config/app_config.dart';
+import 'package:immich_mobile/domain/models/config/backup_config.dart';
 import 'package:immich_mobile/domain/models/settings_key.dart';
 import 'package:immich_mobile/domain/services/sync_linked_album.service.dart';
 import 'package:immich_mobile/extensions/build_context_extensions.dart';
@@ -31,6 +32,9 @@ class BackupSettings extends StatelessWidget {
           SettingGroupTitle(title: context.t.background_options, icon: Icons.charging_station_rounded),
           const _BackupOnlyWhenChargingButton(),
           const _BackupDelaySlider(),
+          const Divider(),
+          SettingGroupTitle(title: context.t.backup_leave_app_title, icon: Icons.exit_to_app_rounded),
+          const _LeaveAppUploadModeSetting(),
         ],
         const Divider(),
         SettingGroupTitle(title: context.t.backup_albums_sync, icon: Icons.sync),
@@ -223,6 +227,52 @@ class _BackupOnlyWhenChargingButton extends ConsumerWidget {
       onChanged: (value) {
         unawaited(fgService.configure(requireCharging: value));
       },
+    );
+  }
+}
+
+class _LeaveAppUploadModeSetting extends ConsumerWidget {
+  const _LeaveAppUploadModeSetting();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final mode = ref.watch(appConfigProvider.select((c) => c.backup.leaveAppUploadMode));
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: Text(
+            context.t.backup_leave_app_subtitle,
+            style: context.textTheme.bodyMedium!.copyWith(color: context.textTheme.bodyMedium!.color!.withAlpha(215)),
+          ),
+        ),
+        SettingsRadioListTile<LeaveAppUploadMode>(
+          groups: [
+            SettingsRadioGroup(
+              title: context.t.backup_leave_app_stop,
+              subtitle: context.t.backup_leave_app_stop_description,
+              value: LeaveAppUploadMode.stop,
+            ),
+            SettingsRadioGroup(
+              title: context.t.backup_leave_app_finish_current,
+              subtitle: context.t.backup_leave_app_finish_current_description,
+              value: LeaveAppUploadMode.finishCurrent,
+            ),
+            SettingsRadioGroup(
+              title: context.t.backup_leave_app_finish_all,
+              subtitle: context.t.backup_leave_app_finish_all_description,
+              value: LeaveAppUploadMode.finishAll,
+            ),
+          ],
+          groupBy: mode,
+          onRadioChanged: (value) {
+            if (value != null) {
+              unawaited(ref.read(settingsProvider).write(SettingsKey.backupLeaveAppUploadMode, value));
+            }
+          },
+        ),
+      ],
     );
   }
 }

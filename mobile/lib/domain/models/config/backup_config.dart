@@ -3,6 +3,8 @@ import 'package:freezed_annotation/freezed_annotation.dart';
 
 part 'backup_config.freezed.dart';
 
+enum LeaveAppUploadMode { stop, finishCurrent, finishAll }
+
 @freezed
 abstract class BackupConfig with _$BackupConfig {
   const factory BackupConfig({
@@ -12,5 +14,6 @@ abstract class BackupConfig with _$BackupConfig {
     @Default(false) bool requireCharging,
     @Default(30) int triggerDelay,
     @Default(false) bool syncAlbums,
+    @Default(LeaveAppUploadMode.finishAll) LeaveAppUploadMode leaveAppUploadMode,
   }) = _BackupConfig;
 }

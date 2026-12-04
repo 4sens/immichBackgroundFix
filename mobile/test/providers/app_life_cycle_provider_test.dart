@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/constants/enums.dart';
 import 'package:immich_mobile/domain/models/config/app_config.dart';
+import 'package:immich_mobile/domain/models/config/backup_config.dart';
 import 'package:immich_mobile/domain/models/log.model.dart';
 import 'package:immich_mobile/domain/services/device_permission.service.dart';
 import 'package:immich_mobile/domain/services/log.service.dart';
@@ -92,9 +93,13 @@ class TestDriftBackupNotifier extends BackupNotifier {
   final backupIdle = Completer<void>();
   final stopReasons = <String>[];
   int returnToForegroundCount = 0;
+  final continueModes = <LeaveAppUploadMode>[];
 
   @override
-  Future<bool> continueInBackground() async => canContinueInBackground;
+  Future<bool> continueInBackground(LeaveAppUploadMode mode) async {
+    continueModes.add(mode);
+    return canContinueInBackground;
+  }
 
   @override
   Future<void> whenForegroundBackupIdle() => backupIdle.future;
@@ -343,6 +348,7 @@ void main() {
 
     await lifeCycle.handleAppPause();
 
+    expect(backup.continueModes, [defaultConfig.backup.leaveAppUploadMode]);
     expect(backup.stopReasons, isEmpty);
     expect(websocket.disconnectCount, 1);
     verifyNever(() => lockService.unlock());

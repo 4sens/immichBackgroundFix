@@ -89,6 +89,7 @@ class ForegroundUploadService {
     UploadCallbacks callbacks = const UploadCallbacks(),
     bool useSequentialUpload = false,
     Set<String> deferredAssetIds = const {},
+    bool Function()? canStartNext,
   }) async {
     final allCandidates = await _backupRepository.getCandidates(userId);
     if (allCandidates.isEmpty) {
@@ -107,11 +108,18 @@ class ForegroundUploadService {
     _logger.info('Network capabilities: $networkCapabilities, hasWifi/isUnmetered: $hasWifi');
 
     if (useSequentialUpload) {
-      await _uploadSequentially(items: candidates, cancelToken: cancelToken, hasWifi: hasWifi, callbacks: callbacks);
+      await _uploadSequentially(
+        items: candidates,
+        cancelToken: cancelToken,
+        hasWifi: hasWifi,
+        callbacks: callbacks,
+        canStartNext: canStartNext,
+      );
     } else {
       await _executeWithWorkerPool<LocalAsset>(
         items: candidates,
         cancelToken: cancelToken,
+        canStartNext: canStartNext,
         shouldSkip: (asset) {
           final requireWifi = _shouldRequireWiFi(asset);
           return requireWifi && !hasWifi;
@@ -127,12 +135,13 @@ class ForegroundUploadService {
     required Completer<void> cancelToken,
     required bool hasWifi,
     required UploadCallbacks callbacks,
+    bool Function()? canStartNext,
   }) async {
     await _storageRepository.clearCache();
     shouldAbortUpload = false;
 
     for (final asset in items) {
-      if (shouldAbortUpload || cancelToken.isCompleted) {
+      if (shouldAbortUpload || cancelToken.isCompleted || !(canStartNext?.call() ?? true)) {
         break;
       }
 
@@ -213,6 +222,7 @@ class ForegroundUploadService {
     required Completer<void>? cancelToken,
     required Future<void> Function(T item) processItem,
     bool Function(T item)? shouldSkip,
+    bool Function()? canStartNext,
     int concurrentWorkers = 3,
   }) async {
     await _storageRepository.clearCache();
@@ -222,7 +232,7 @@ class ForegroundUploadService {
 
     Future<void> worker() async {
       while (true) {
-        if (shouldAbortUpload || (cancelToken != null && cancelToken.isCompleted)) {
+        if (shouldAbortUpload || (cancelToken != null && cancelToken.isCompleted) || !(canStartNext?.call() ?? true)) {
           break;
         }
 

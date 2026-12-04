@@ -320,5 +320,28 @@ void main() {
 
       expect(uploaded, ['IMG_2.JPG', 'BIG.MP4']);
     });
+
+    test('finishes the uploads already started but starts no new one once canStartNext is false', () async {
+      final assets = [for (var i = 1; i <= 4; i++) LocalAssetStub.image1.copyWith(id: 'image$i', name: 'IMG_$i.JPG')];
+      final mockEntity = MockAssetEntity();
+
+      when(() => mockEntity.isLivePhoto).thenReturn(false);
+      when(() => mockStorageRepository.clearCache()).thenAnswer((_) async {});
+      when(() => mockStorageRepository.isAssetAvailableLocally(any())).thenAnswer((_) async => true);
+      for (final asset in assets) {
+        when(() => mockStorageRepository.getAssetEntityForAsset(asset)).thenAnswer((_) async => mockEntity);
+        when(
+          () => mockStorageRepository.getFileForAsset(asset.id),
+        ).thenAnswer((_) async => File('/path/${asset.name}'));
+        when(() => mockAssetMediaRepository.getOriginalFilename(asset.id)).thenAnswer((_) async => asset.name);
+      }
+      when(() => mockBackupRepository.getCandidates('user')).thenAnswer((_) async => assets);
+      when(() => mockConnectivityApi.getCapabilities()).thenAnswer((_) async => [NetworkCapability.unmetered]);
+      final uploaded = captureOriginalFileNames();
+
+      await sut.uploadCandidates('user', Completer(), canStartNext: () => uploaded.isEmpty);
+
+      expect(uploaded, unorderedEquals(['IMG_1.JPG', 'IMG_2.JPG', 'IMG_3.JPG']));
+    });
   });
 }

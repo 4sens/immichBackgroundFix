@@ -222,7 +222,9 @@ class AppLifeCycleNotifier extends StateNotifier<AppLifeCycleEnum> {
     final backupNotifier = _ref.read(backupProvider.notifier);
     var isBackupContinuing = false;
     if (_ref.read(authProvider).isAuthenticated) {
-      isBackupContinuing = await backupNotifier.continueInBackground();
+      isBackupContinuing = await backupNotifier.continueInBackground(
+        _ref.read(appConfigProvider).backup.leaveAppUploadMode,
+      );
       if (!isBackupContinuing && state == AppLifeCycleEnum.paused) {
         backupNotifier.stopForegroundBackup(reason: "the app being sent to the background");
       }
