@@ -33,6 +33,9 @@ jobs:
 
       - name: Set up Java, Flutter, Rust and the OpenAPI generator
         run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm
+
           echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
           echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
 
