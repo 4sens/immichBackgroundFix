@@ -88,11 +88,19 @@ class ForegroundUploadService {
     Completer<void> cancelToken, {
     UploadCallbacks callbacks = const UploadCallbacks(),
     bool useSequentialUpload = false,
+    Set<String> deferredAssetIds = const {},
   }) async {
-    final candidates = await _backupRepository.getCandidates(userId);
-    if (candidates.isEmpty) {
+    final allCandidates = await _backupRepository.getCandidates(userId);
+    if (allCandidates.isEmpty) {
       return;
     }
+
+    final candidates = deferredAssetIds.isEmpty
+        ? allCandidates
+        : [
+            ...allCandidates.where((asset) => !deferredAssetIds.contains(asset.localId)),
+            ...allCandidates.where((asset) => deferredAssetIds.contains(asset.localId)),
+          ];
 
     final networkCapabilities = await _connectivityApi.getCapabilities();
     final hasWifi = networkCapabilities.isUnmetered;

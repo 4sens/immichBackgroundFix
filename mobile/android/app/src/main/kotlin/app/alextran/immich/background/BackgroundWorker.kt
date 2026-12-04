@@ -60,6 +60,8 @@ class BackgroundWorker(context: Context, params: WorkerParameters) :
   companion object {
     private const val NOTIFICATION_CHANNEL_ID = "immich::background_worker::notif"
     private const val NOTIFICATION_ID = 100
+    private const val BACKGROUND_MAX_MINUTES = 20L
+    private const val FOREGROUND_MAX_MINUTES = 180L
     private val activeWorker = AtomicReference<BackgroundWorker?>(null)
   }
 
@@ -130,7 +132,19 @@ class BackgroundWorker(context: Context, params: WorkerParameters) :
    * This method acts as a bridge between the native Android background task system and Flutter.
    */
   override fun onInitialized() {
-    flutterApi?.onAndroidUpload(maxMinutesArg = 20) { handleHostResult(it) }
+    val maxMinutes = if (isRunningAsForegroundService()) FOREGROUND_MAX_MINUTES else BACKGROUND_MAX_MINUTES
+    Log.i(TAG, "Starting background upload with a limit of $maxMinutes minutes")
+    flutterApi?.onAndroidUpload(maxMinutesArg = maxMinutes) { handleHostResult(it) }
+  }
+
+  private fun isRunningAsForegroundService(): Boolean {
+    val foregroundFuture = this.foregroundFuture ?: return false
+    return try {
+      foregroundFuture.get(500, TimeUnit.MILLISECONDS)
+      true
+    } catch (e: Exception) {
+      false
+    }
   }
 
   // TODO: Move this to a separate NotificationManager class

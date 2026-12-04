@@ -1,0 +1,90 @@
+name: Build Android APK (background upload fix)
+
+on:
+  push:
+    branches: ['ccr-643aeb0e-bj33rq']
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: '3.47.9'
+  RUST_VERSION: '1.99.1'
+  OPENAPI_GENERATOR_VERSION: '7.28.0'
+
+jobs:
+  build-android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/node_modules/@aws-cdk
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Java, Flutter, Rust and the OpenAPI generator
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+
+          curl -sSfL "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${FLUTTER_VERSION}-stable.tar.xz" | tar -xJ -C "$HOME"
+          echo "$HOME/flutter/bin" >> "$GITHUB_PATH"
+
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target aarch64-linux-android
+          echo "RUSTUP_TOOLCHAIN=$RUST_VERSION" >> "$GITHUB_ENV"
+
+          mkdir -p "$HOME/tools/bin"
+          curl -sSfL -o "$HOME/tools/openapi-generator-cli.jar" \
+            "https://repo1.maven.org/maven2/org/openapitools/openapi-generator-cli/${OPENAPI_GENERATOR_VERSION}/openapi-generator-cli-${OPENAPI_GENERATOR_VERSION}.jar"
+          printf '#!/bin/sh\nexec java -jar "%s" "$@"\n' "$HOME/tools/openapi-generator-cli.jar" > "$HOME/tools/bin/openapi-generator-cli"
+          chmod +x "$HOME/tools/bin/openapi-generator-cli"
+          echo "$HOME/tools/bin" >> "$GITHUB_PATH"
+
+      - name: Generate the Dart OpenAPI client
+        working-directory: ./open-api
+        run: bash ./bin/generate-dart-sdk.sh
+
+      - name: Install Flutter dependencies
+        working-directory: ./mobile
+        run: |
+          flutter --version
+          flutter pub get --enforce-lockfile
+          node ./scripts/build_runner_patch.mjs
+
+      - name: Generate native bindings
+        working-directory: ./native/native_core
+        run: |
+          cargo build -p native_core_ffi
+          flutter pub get
+          dart run ffigen --config ffigen.yaml
+
+      - name: Generate Dart code
+        working-directory: ./mobile
+        run: |
+          ls pigeon/*.dart | xargs -n1 -I{} dart run pigeon --input {}
+          dart run easy_localization:generate -S ../i18n
+          dart run bin/generate_keys.dart
+          dart run drift_dev make-migrations
+          dart run build_runner build
+
+      - name: Build APK
+        working-directory: ./mobile
+        env:
+          PR_NUMBER: bgfix
+        run: flutter build apk --release --target-platform android-arm64
+
+      - name: Upload APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: immich-bgfix-arm64-apk
+          path: mobile/build/app/outputs/flutter-apk/*.apk
+          retention-days: 30

@@ -80,7 +80,33 @@ class TestWebsocketNotifier extends WebsocketNotifier {
 }
 
 class TestDriftBackupNotifier extends BackupNotifier {
-  TestDriftBackupNotifier() : super(MockForegroundUploadService(), MockBackgroundUploadService(), UploadSpeedManager());
+  TestDriftBackupNotifier()
+    : super(
+        MockForegroundUploadService(),
+        MockBackgroundUploadService(),
+        UploadSpeedManager(),
+        MockUploadHandoverService(),
+      );
+
+  bool canContinueInBackground = false;
+  final backupIdle = Completer<void>();
+  final stopReasons = <String>[];
+  int returnToForegroundCount = 0;
+
+  @override
+  Future<bool> continueInBackground() async => canContinueInBackground;
+
+  @override
+  Future<void> whenForegroundBackupIdle() => backupIdle.future;
+
+  @override
+  void stopForegroundBackup({required String reason}) {
+    stopReasons.add(reason);
+    super.stopForegroundBackup(reason: reason);
+  }
+
+  @override
+  void returnToForeground() => returnToForegroundCount++;
 }
 
 class TestNotificationPermissionNotifier extends NotificationPermissionNotifier {
@@ -104,6 +130,7 @@ void main() {
   late MockBackgroundSyncManager backgroundSync;
   late ProviderContainer container;
   late TestWebsocketNotifier websocket;
+  late TestDriftBackupNotifier backup;
   late AppLifeCycleNotifier lifeCycle;
   late int serverVersionCount;
   late int memoryLaneBuilds;
@@ -153,7 +180,7 @@ void main() {
         websocketProvider.overrideWith((ref) {
           return websocket = TestWebsocketNotifier(ref);
         }),
-        backupProvider.overrideWith((_) => TestDriftBackupNotifier()),
+        backupProvider.overrideWith((_) => backup = TestDriftBackupNotifier()),
         backgroundWorkerLockServiceProvider.overrideWithValue(lockService),
         backgroundWorkerFgServiceProvider.overrideWithValue(fgService),
         backgroundSyncProvider.overrideWithValue(backgroundSync),
@@ -168,6 +195,7 @@ void main() {
     );
     lifeCycle = container.read(appStateProvider.notifier);
     container.read(websocketProvider);
+    container.read(backupProvider);
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
   });
 
@@ -301,5 +329,42 @@ void main() {
     expect(lifeCycle.state, AppLifeCycleEnum.resumed);
     expect(serverVersionCount, 0);
     expect(websocket.connectCount, 0);
+  });
+
+  test('pause stops the backup and unlocks the background worker when nothing can continue', () async {
+    await lifeCycle.handleAppPause();
+
+    expect(backup.stopReasons, hasLength(1));
+    verify(() => lockService.unlock()).called(1);
+  });
+
+  test('pause hands a running backup over and keeps the background worker locked until it finishes', () async {
+    backup.canContinueInBackground = true;
+
+    await lifeCycle.handleAppPause();
+
+    expect(backup.stopReasons, isEmpty);
+    expect(websocket.disconnectCount, 1);
+    verifyNever(() => lockService.unlock());
+
+    backup.backupIdle.complete();
+    await pumpEventQueue();
+
+    verify(() => lockService.unlock()).called(1);
+  });
+
+  test('resume takes a handed over backup back without unlocking the background worker', () async {
+    backup.canContinueInBackground = true;
+    websocket.throwOnConnect = false;
+    serverVersion.complete();
+
+    await lifeCycle.handleAppPause();
+    await lifeCycle.handleAppResume();
+    backup.backupIdle.complete();
+    await pumpEventQueue();
+
+    expect(backup.returnToForegroundCount, 1);
+    expect(backup.stopReasons, isEmpty);
+    verifyNever(() => lockService.unlock());
   });
 }

@@ -6,8 +6,11 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/constants/constants.dart';
 import 'package:immich_mobile/domain/models/album/local_album.model.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
+import 'package:immich_mobile/domain/services/upload_handover.service.dart';
 import 'package:immich_mobile/extensions/platform_extensions.dart';
+import 'package:immich_mobile/generated/translations.g.dart';
 import 'package:immich_mobile/providers/infrastructure/db.provider.dart';
+import 'package:immich_mobile/providers/infrastructure/platform.provider.dart';
 import 'package:immich_mobile/providers/user.provider.dart';
 import 'package:immich_mobile/services/background_upload.service.dart';
 import 'package:immich_mobile/services/foreground_upload.service.dart';
@@ -54,12 +57,17 @@ final backupProvider = StateNotifierProvider<BackupNotifier, BackupState>((ref) 
     ref.watch(foregroundUploadServiceProvider),
     ref.watch(backgroundUploadServiceProvider),
     UploadSpeedManager(),
+    ref.watch(uploadHandoverServiceProvider),
   );
 });
 
 class BackupNotifier extends StateNotifier<BackupState> {
-  BackupNotifier(this._foregroundUploadService, this._backgroundUploadService, this._uploadSpeedManager)
-    : super(
+  BackupNotifier(
+    this._foregroundUploadService,
+    this._backgroundUploadService,
+    this._uploadSpeedManager,
+    this._uploadHandoverService,
+  ) : super(
         const BackupState(
           totalCount: 0,
           backupCount: 0,
@@ -74,7 +82,14 @@ class BackupNotifier extends StateNotifier<BackupState> {
   final ForegroundUploadService _foregroundUploadService;
   final BackgroundUploadService _backgroundUploadService;
   final UploadSpeedManager _uploadSpeedManager;
+  final UploadHandoverService _uploadHandoverService;
   Completer<void>? _cancelToken;
+  Future<void>? _activeRun;
+  bool _isRerunRequested = false;
+  bool _isHandedOver = false;
+  DateTime? _lastHandoverUpdate;
+
+  static const _handoverUpdateInterval = Duration(seconds: 1);
 
   final _logger = Logger("BackupNotifier");
 
@@ -122,38 +137,56 @@ class BackupNotifier extends StateNotifier<BackupState> {
     state = state.copyWith(isSyncing: isSyncing);
   }
 
-  Future<void> startForegroundBackup(String userId) async {
-    // Cancel any existing backup before starting a new one
-    if (_cancelToken != null) {
-      stopForegroundBackup(reason: "restarting the backup");
+  Future<void> startForegroundBackup(String userId) {
+    final activeRun = _activeRun;
+    if (activeRun != null) {
+      _isRerunRequested = true;
+      return activeRun;
     }
-
-    state = state.copyWith(error: BackupError.none);
 
     // A pause during the recount below nulls _cancelToken, so the run keeps its own reference.
     final cancelToken = Completer<void>();
     _cancelToken = cancelToken;
+    _uploadSpeedManager.clear();
+    state = state.copyWith(uploadItems: {}, iCloudDownloadProgress: {});
 
-    // TODO: Once the tmp cleanup is fixed, revert this and handle it differently.
-    // Since we clean up tmp files whenever a foreground upload starts, we need to cancel ongoing background uploads.
-    if (CurrentPlatform.isIOS) {
-      await _backgroundUploadService.cancel();
-    }
+    late final Future<void> run;
+    run = _runForegroundBackup(userId, cancelToken).whenComplete(() {
+      if (identical(_activeRun, run)) {
+        _activeRun = null;
+        _endHandover();
+      }
+    });
+    _activeRun = run;
+    return run;
+  }
 
-    // Re-baseline the counters against the same DB read that feeds this run's candidate list,
-    // otherwise a resume counts duplicate successes against the old baseline (#26215).
-    await getBackupStatus(userId);
+  Future<void> _runForegroundBackup(String userId, Completer<void> cancelToken) async {
+    do {
+      _isRerunRequested = false;
+      state = state.copyWith(error: BackupError.none);
 
-    return _foregroundUploadService.uploadCandidates(
-      userId,
-      cancelToken,
-      callbacks: UploadCallbacks(
-        onProgress: _handleForegroundBackupProgress,
-        onSuccess: _handleForegroundBackupSuccess,
-        onError: _handleForegroundBackupError,
-        onICloudProgress: _handleICloudProgress,
-      ),
-    );
+      // TODO: Once the tmp cleanup is fixed, revert this and handle it differently.
+      // Since we clean up tmp files whenever a foreground upload starts, we need to cancel ongoing background uploads.
+      if (CurrentPlatform.isIOS) {
+        await _backgroundUploadService.cancel();
+      }
+
+      // Re-baseline the counters against the same DB read that feeds this run's candidate list,
+      // otherwise a resume counts duplicate successes against the old baseline (#26215).
+      await getBackupStatus(userId);
+
+      await _foregroundUploadService.uploadCandidates(
+        userId,
+        cancelToken,
+        callbacks: UploadCallbacks(
+          onProgress: _handleForegroundBackupProgress,
+          onSuccess: _handleForegroundBackupSuccess,
+          onError: _handleForegroundBackupError,
+          onICloudProgress: _handleICloudProgress,
+        ),
+      );
+    } while (_isRerunRequested && !cancelToken.isCompleted && mounted);
   }
 
   void stopForegroundBackup({required String reason}) {
@@ -162,8 +195,68 @@ class BackupNotifier extends StateNotifier<BackupState> {
     }
     _cancelToken?.complete();
     _cancelToken = null;
+    _activeRun = null;
+    _isRerunRequested = false;
+    _endHandover();
     _uploadSpeedManager.clear();
     state = state.copyWith(uploadItems: {}, iCloudDownloadProgress: {});
+  }
+
+  Future<void> whenForegroundBackupIdle() async {
+    try {
+      await _activeRun;
+    } catch (_) {}
+  }
+
+  Future<bool> continueInBackground() async {
+    if (!CurrentPlatform.isAndroid || _activeRun == null) {
+      return false;
+    }
+
+    if (_isHandedOver) {
+      return true;
+    }
+
+    _isHandedOver = true;
+    _lastHandoverUpdate = null;
+    final t = StaticTranslations.instance;
+    final isStarted = await _uploadHandoverService.start(
+      title: t.uploading_media,
+      body: t.backup_background_service_in_progress_notification,
+    );
+    if (!isStarted) {
+      _isHandedOver = false;
+      return false;
+    }
+
+    _logger.info("Foreground backup continues in the background");
+    return true;
+  }
+
+  void returnToForeground() => _endHandover();
+
+  void _endHandover() {
+    if (!_isHandedOver) {
+      return;
+    }
+    _isHandedOver = false;
+    unawaited(_uploadHandoverService.stop());
+  }
+
+  void _updateHandoverNotification(String filename, double progress) {
+    final now = DateTime.now();
+    final lastUpdate = _lastHandoverUpdate;
+    if (lastUpdate != null && now.difference(lastUpdate) < _handoverUpdateInterval) {
+      return;
+    }
+    _lastHandoverUpdate = now;
+    unawaited(
+      _uploadHandoverService.update(
+        title: StaticTranslations.instance.uploading_media,
+        body: filename,
+        progressPercent: (progress * 100).round(),
+      ),
+    );
   }
 
   void _handleICloudProgress(String localAssetId, double progress) {
@@ -184,6 +277,9 @@ class BackupNotifier extends StateNotifier<BackupState> {
     }
 
     final progress = totalBytes > 0 ? bytes / totalBytes : 0.0;
+    if (_isHandedOver) {
+      _updateHandoverNotification(filename, progress);
+    }
     final networkSpeedAsString = _uploadSpeedManager.updateProgress(localAssetId, bytes, totalBytes);
     final currentItem = state.uploadItems[localAssetId];
     if (currentItem != null) {

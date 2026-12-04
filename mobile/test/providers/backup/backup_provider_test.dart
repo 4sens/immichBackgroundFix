@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:immich_mobile/domain/services/upload_handover.service.dart';
 import 'package:immich_mobile/providers/backup/backup.provider.dart';
 import 'package:immich_mobile/services/background_upload.service.dart';
 import 'package:immich_mobile/services/foreground_upload.service.dart';
@@ -12,9 +13,12 @@ class MockForegroundUploadService extends Mock implements ForegroundUploadServic
 
 class MockBackgroundUploadService extends Mock implements BackgroundUploadService {}
 
+class MockUploadHandoverService extends Mock implements UploadHandoverService {}
+
 void main() {
   late MockForegroundUploadService foregroundUploadService;
   late MockBackgroundUploadService backgroundUploadService;
+  late MockUploadHandoverService uploadHandoverService;
   late BackupNotifier notifier;
 
   setUpAll(() {
@@ -25,7 +29,13 @@ void main() {
   setUp(() {
     foregroundUploadService = MockForegroundUploadService();
     backgroundUploadService = MockBackgroundUploadService();
-    notifier = BackupNotifier(foregroundUploadService, backgroundUploadService, UploadSpeedManager());
+    uploadHandoverService = MockUploadHandoverService();
+    notifier = BackupNotifier(
+      foregroundUploadService,
+      backgroundUploadService,
+      UploadSpeedManager(),
+      uploadHandoverService,
+    );
     addTearDown(() {
       if (notifier.mounted) {
         notifier.dispose();
@@ -126,6 +136,183 @@ void main() {
       notifier.dispose();
 
       onSuccess('asset-1', 'remote-1');
+    });
+  });
+
+  group('overlapping runs', () {
+    test('starting while a run is active keeps the uploads going and runs again afterwards', () async {
+      mockCounts(total: 2, remainder: 2);
+      final firstRun = Completer<void>();
+      final cancelTokens = <Completer<void>>[];
+      when(() => foregroundUploadService.uploadCandidates(any(), any(), callbacks: any(named: 'callbacks'))).thenAnswer(
+        (invocation) {
+          cancelTokens.add(invocation.positionalArguments[1] as Completer<void>);
+          return cancelTokens.length == 1 ? firstRun.future : Future.value();
+        },
+      );
+
+      final run = notifier.startForegroundBackup('user-1');
+      await pumpEventQueue();
+      final secondStart = notifier.startForegroundBackup('user-1');
+      await pumpEventQueue();
+
+      expect(cancelTokens, hasLength(1));
+      expect(cancelTokens.single.isCompleted, isFalse);
+
+      firstRun.complete();
+      await Future.wait([run, secondStart]);
+
+      expect(cancelTokens, hasLength(2));
+      expect(cancelTokens.any((token) => token.isCompleted), isFalse);
+    });
+
+    test('a stopped run is not run again', () async {
+      mockCounts(total: 1, remainder: 1);
+      final firstRun = Completer<void>();
+      var calls = 0;
+      when(() => foregroundUploadService.uploadCandidates(any(), any(), callbacks: any(named: 'callbacks'))).thenAnswer(
+        (_) {
+          calls++;
+          return firstRun.future;
+        },
+      );
+
+      final run = notifier.startForegroundBackup('user-1');
+      await pumpEventQueue();
+      unawaited(notifier.startForegroundBackup('user-1'));
+      notifier.stopForegroundBackup(reason: "test");
+      firstRun.complete();
+      await run;
+
+      expect(calls, 1);
+    });
+  });
+
+  group('background handover', () {
+    late Completer<void> uploads;
+    late Completer<void> cancelToken;
+    late UploadCallbacks callbacks;
+
+    setUp(() {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      mockCounts(total: 1, remainder: 1);
+      uploads = Completer<void>();
+      when(() => foregroundUploadService.uploadCandidates(any(), any(), callbacks: any(named: 'callbacks'))).thenAnswer(
+        (invocation) {
+          cancelToken = invocation.positionalArguments[1] as Completer<void>;
+          callbacks = invocation.namedArguments[#callbacks] as UploadCallbacks;
+          return uploads.future;
+        },
+      );
+      when(
+        () => uploadHandoverService.start(
+          title: any(named: 'title'),
+          body: any(named: 'body'),
+        ),
+      ).thenAnswer((_) async => true);
+      when(() => uploadHandoverService.stop()).thenAnswer((_) async {});
+      when(
+        () => uploadHandoverService.update(
+          title: any(named: 'title'),
+          body: any(named: 'body'),
+          progressPercent: any(named: 'progressPercent'),
+        ),
+      ).thenAnswer((_) async {});
+    });
+
+    test('nothing is handed over without a running backup', () async {
+      expect(await notifier.continueInBackground(), isFalse);
+      verifyNever(
+        () => uploadHandoverService.start(
+          title: any(named: 'title'),
+          body: any(named: 'body'),
+        ),
+      );
+    });
+
+    test('a running backup keeps uploading in the foreground service until it finishes', () async {
+      final run = notifier.startForegroundBackup('user-1');
+      await pumpEventQueue();
+
+      expect(await notifier.continueInBackground(), isTrue);
+      verify(
+        () => uploadHandoverService.start(
+          title: any(named: 'title'),
+          body: any(named: 'body'),
+        ),
+      ).called(1);
+      verifyNever(() => uploadHandoverService.stop());
+
+      uploads.complete();
+      await run;
+      await notifier.whenForegroundBackupIdle();
+
+      expect(cancelToken.isCompleted, isFalse);
+      verify(() => uploadHandoverService.stop()).called(1);
+    });
+
+    test('returning to the app stops the service without interrupting the upload', () async {
+      final run = notifier.startForegroundBackup('user-1');
+      await pumpEventQueue();
+      await notifier.continueInBackground();
+
+      notifier.returnToForeground();
+
+      verify(() => uploadHandoverService.stop()).called(1);
+      expect(cancelToken.isCompleted, isFalse);
+
+      uploads.complete();
+      await run;
+      verifyNever(() => uploadHandoverService.stop());
+    });
+
+    test('a service that cannot start reports that the backup was not handed over', () async {
+      when(
+        () => uploadHandoverService.start(
+          title: any(named: 'title'),
+          body: any(named: 'body'),
+        ),
+      ).thenAnswer((_) async => false);
+      final run = notifier.startForegroundBackup('user-1');
+      await pumpEventQueue();
+
+      expect(await notifier.continueInBackground(), isFalse);
+
+      uploads.complete();
+      await run;
+      verifyNever(() => uploadHandoverService.stop());
+    });
+
+    test('upload progress is shown in the service notification', () async {
+      final run = notifier.startForegroundBackup('user-1');
+      await pumpEventQueue();
+      await notifier.continueInBackground();
+
+      callbacks.onProgress!('asset-1', 'video.mp4', 50, 100);
+
+      verify(
+        () => uploadHandoverService.update(
+          title: any(named: 'title'),
+          body: 'video.mp4',
+          progressPercent: 50,
+        ),
+      ).called(1);
+
+      uploads.complete();
+      await run;
+    });
+
+    test('on iOS a running backup is not handed over', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      when(() => backgroundUploadService.cancel()).thenAnswer((_) async => 0);
+      final run = notifier.startForegroundBackup('user-1');
+      await pumpEventQueue();
+
+      expect(await notifier.continueInBackground(), isFalse);
+
+      uploads.complete();
+      await run;
     });
   });
 }

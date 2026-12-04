@@ -5,6 +5,7 @@ import 'package:immich_mobile/domain/services/background_worker.service.dart';
 import 'package:immich_mobile/domain/services/partner.service.dart';
 import 'package:immich_mobile/domain/services/remote_album.service.dart';
 import 'package:immich_mobile/domain/services/store.service.dart';
+import 'package:immich_mobile/domain/services/upload_handover.service.dart';
 import 'package:immich_mobile/domain/services/user.service.dart';
 import 'package:immich_mobile/domain/utils/background_sync.dart';
 import 'package:immich_mobile/platform/native_sync_api.g.dart';
@@ -65,3 +66,5 @@ class MockBackgroundUploadService extends Mock implements BackgroundUploadServic
 class MockBackgroundWorkerLockService extends Mock implements BackgroundWorkerLockService {}
 
 class MockBackgroundWorkerFgService extends Mock implements BackgroundWorkerFgService {}
+
+class MockUploadHandoverService extends Mock implements UploadHandoverService {}

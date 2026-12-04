@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ui';
 
 import 'package:background_downloader/background_downloader.dart';
@@ -7,6 +8,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/constants/constants.dart';
 import 'package:immich_mobile/data/data_controller.dart';
 import 'package:immich_mobile/data/store.dart';
+import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/domain/services/hash.service.dart';
 import 'package:immich_mobile/domain/services/local_sync.service.dart';
 import 'package:immich_mobile/domain/services/log.service.dart';
@@ -70,6 +72,11 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
   late HashService _hashService;
 
   bool _isCleanedUp = false;
+  ({String localId, String filename})? _currentUpload;
+  ({String localId, String filename})? _timedOutUpload;
+  final Set<String> _uploadedDeferredIds = {};
+
+  static const _maxDeferredUploads = 50;
 
   BackgroundWorkerBgService({
     required this._dataController,
@@ -205,6 +212,7 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
         cancelTimer = Timer(backupTimeout, () {
           if (!_cancellationToken.isCompleted) {
             _logger.warning("$debugLabel timed out after ${backupTimeout.inMinutes}m, cancelling backup");
+            _timedOutUpload = _currentUpload;
             _cancellationToken.complete();
           }
         });
@@ -213,6 +221,7 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
         return await backupFuture;
       } finally {
         cancelTimer?.cancel();
+        await _saveDeferredUploads(backupTimeout);
       }
     } catch (error, stack) {
       _logger.severe("Failed to complete $debugLabel", error, stack);
@@ -301,6 +310,7 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
       }
 
       final uploadService = _ref?.read(foregroundUploadServiceProvider);
+      final deferredIds = _loadDeferredUploads().toSet();
       var failed = 0;
       var unlinked = 0;
       Future<void>? albumSync;
@@ -308,7 +318,12 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
         currentUser.id,
         _cancellationToken,
         callbacks: UploadCallbacks(
-          onSuccess: (_, _) {
+          onProgress: (localId, filename, _, _) => _currentUpload = (localId: localId, filename: filename),
+          onSuccess: (localId, _) {
+            _currentUpload = null;
+            if (deferredIds.contains(localId)) {
+              _uploadedDeferredIds.add(localId);
+            }
             unlinked += 1;
             // Sync albums without blocking uploads, skip if one is already running
             if (unlinked >= 10 && albumSync == null) {
@@ -316,9 +331,13 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
               albumSync = _syncLinkedAlbums(currentUser.id).whenComplete(() => albumSync = null);
             }
           },
-          onError: (_, _) => failed += 1,
+          onError: (_, _) {
+            _currentUpload = null;
+            failed += 1;
+          },
         ),
         useSequentialUpload: true,
+        deferredAssetIds: deferredIds,
       );
       await albumSync;
       _logger.info("Background backup finished, $failed uploads failed");
@@ -327,6 +346,45 @@ class BackgroundWorkerBgService extends BackgroundWorkerFlutterApi {
       return failed > 0;
     }, (error, stack) => dPrint(() => "Error in backup zone $error, $stack"));
     return needsRetry ?? true;
+  }
+
+  List<String> _loadDeferredUploads() {
+    try {
+      final stored = dbStore.Store.tryGet(StoreKey.deferredBackupAssetIds);
+      return stored == null ? const [] : (jsonDecode(stored) as List).cast<String>();
+    } catch (error) {
+      _logger.warning("Failed to load deferred uploads", error);
+      return const [];
+    }
+  }
+
+  Future<void> _saveDeferredUploads(Duration? backupTimeout) async {
+    final timedOut = _timedOutUpload;
+    if (timedOut == null && _uploadedDeferredIds.isEmpty) {
+      return;
+    }
+
+    if (timedOut != null) {
+      _logger.warning(
+        "Upload of ${timedOut.filename} was stopped by the ${backupTimeout?.inMinutes ?? '~'}m background time limit, "
+        "other files will be uploaded before it is retried",
+      );
+    }
+
+    try {
+      final deferredIds = _loadDeferredUploads().where((id) => !_uploadedDeferredIds.contains(id)).toList();
+      if (timedOut != null) {
+        deferredIds
+          ..remove(timedOut.localId)
+          ..add(timedOut.localId);
+      }
+      final keptIds = deferredIds.skip(
+        deferredIds.length > _maxDeferredUploads ? deferredIds.length - _maxDeferredUploads : 0,
+      );
+      await dbStore.Store.put(StoreKey.deferredBackupAssetIds, jsonEncode(keptIds.toList()));
+    } catch (error, stack) {
+      _logger.warning("Failed to save deferred uploads", error, stack);
+    }
   }
 
   Future<void> _syncLinkedAlbums(String userId) async {

@@ -297,5 +297,28 @@ void main() {
       expect(uploaded, hasLength(2));
       expect(errors, [refused.localId, refused.localId, refused.localId]);
     });
+
+    test('uploads deferred files after the other candidates', () async {
+      final deferred = LocalAssetStub.image1;
+      final other = LocalAssetStub.image2;
+      final mockEntity = MockAssetEntity();
+
+      when(() => mockEntity.isLivePhoto).thenReturn(false);
+      when(() => mockStorageRepository.clearCache()).thenAnswer((_) async {});
+      when(() => mockStorageRepository.getAssetEntityForAsset(deferred)).thenAnswer((_) async => mockEntity);
+      when(() => mockStorageRepository.getAssetEntityForAsset(other)).thenAnswer((_) async => mockEntity);
+      when(() => mockStorageRepository.isAssetAvailableLocally(any())).thenAnswer((_) async => true);
+      when(() => mockStorageRepository.getFileForAsset(deferred.id)).thenAnswer((_) async => File('/path/BIG.MP4'));
+      when(() => mockStorageRepository.getFileForAsset(other.id)).thenAnswer((_) async => File('/path/IMG_2.JPG'));
+      when(() => mockAssetMediaRepository.getOriginalFilename(deferred.id)).thenAnswer((_) async => 'BIG.MP4');
+      when(() => mockAssetMediaRepository.getOriginalFilename(other.id)).thenAnswer((_) async => 'IMG_2.JPG');
+      when(() => mockBackupRepository.getCandidates('user')).thenAnswer((_) async => [deferred, other]);
+      when(() => mockConnectivityApi.getCapabilities()).thenAnswer((_) async => [NetworkCapability.unmetered]);
+      final uploaded = captureOriginalFileNames();
+
+      await sut.uploadCandidates('user', Completer(), useSequentialUpload: true, deferredAssetIds: {deferred.localId!});
+
+      expect(uploaded, ['IMG_2.JPG', 'BIG.MP4']);
+    });
   });
 }

@@ -8,6 +8,8 @@ import app.alextran.immich.background.BackgroundEngineLock
 import app.alextran.immich.background.BackgroundWorkerApiImpl
 import app.alextran.immich.background.BackgroundWorkerFgHostApi
 import app.alextran.immich.background.BackgroundWorkerLockApi
+import app.alextran.immich.background.UploadHandoverApi
+import app.alextran.immich.background.UploadHandoverApiImpl
 import app.alextran.immich.connectivity.ConnectivityApi
 import app.alextran.immich.connectivity.ConnectivityApiImpl
 import app.alextran.immich.core.HttpClientManager
@@ -32,6 +34,7 @@ class MainActivity : FlutterFragmentActivity() {
   override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)
     registerPlugins(this, flutterEngine)
+    UploadHandoverApi.setUp(flutterEngine.dartExecutor.binaryMessenger, UploadHandoverApiImpl(this))
     flutterEngine.plugins.add(PasskeyPlugin())
   }
 

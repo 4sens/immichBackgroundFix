@@ -38,6 +38,7 @@ class AppLifeCycleNotifier extends StateNotifier<AppLifeCycleEnum> {
   Future<void> handleAppResume() async {
     state = AppLifeCycleEnum.resumed;
     _log.info("App resumed");
+    _ref.read(backupProvider.notifier).returnToForeground();
 
     // Prevent overlapping resume operations
     if (_resumeOperation != null && !_resumeOperation!.isCompleted) {
@@ -206,7 +207,6 @@ class AppLifeCycleNotifier extends StateNotifier<AppLifeCycleEnum> {
     _pauseOperation = Completer<void>();
 
     try {
-      unawaited(_ref.read(backgroundWorkerLockServiceProvider).unlock());
       await _performPause();
     } catch (e, stackTrace) {
       _log.severe("Error during app pause", e, stackTrace);
@@ -218,14 +218,33 @@ class AppLifeCycleNotifier extends StateNotifier<AppLifeCycleEnum> {
     }
   }
 
-  Future<void> _performPause() {
+  Future<void> _performPause() async {
+    final backupNotifier = _ref.read(backupProvider.notifier);
+    var isBackupContinuing = false;
     if (_ref.read(authProvider).isAuthenticated) {
-      _ref.read(backupProvider.notifier).stopForegroundBackup(reason: "the app being sent to the background");
+      isBackupContinuing = await backupNotifier.continueInBackground();
+      if (!isBackupContinuing && state == AppLifeCycleEnum.paused) {
+        backupNotifier.stopForegroundBackup(reason: "the app being sent to the background");
+      }
 
       _ref.read(websocketProvider.notifier).disconnect();
     }
 
-    return LogService.I.flush().catchError((_) {});
+    if (isBackupContinuing) {
+      unawaited(_unlockBackgroundWorkerWhenBackupIdle(backupNotifier));
+    } else {
+      unawaited(_ref.read(backgroundWorkerLockServiceProvider).unlock());
+    }
+
+    await LogService.I.flush().catchError((_) {});
+  }
+
+  Future<void> _unlockBackgroundWorkerWhenBackupIdle(BackupNotifier backupNotifier) async {
+    await backupNotifier.whenForegroundBackupIdle();
+    if (state == AppLifeCycleEnum.paused) {
+      _log.info("Background backup handover finished");
+      await _ref.read(backgroundWorkerLockServiceProvider).unlock();
+    }
   }
 
   Future<void> handleAppDetached() async {

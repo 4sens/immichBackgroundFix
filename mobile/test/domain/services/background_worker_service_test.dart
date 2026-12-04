@@ -10,12 +10,15 @@ import 'package:immich_mobile/constants/constants.dart';
 import 'package:immich_mobile/data/data_controller.dart';
 import 'package:immich_mobile/data/db/main/database.dart';
 import 'package:immich_mobile/domain/models/settings_key.dart';
+import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/domain/services/background_worker.service.dart';
 import 'package:immich_mobile/domain/services/hash.service.dart';
 import 'package:immich_mobile/domain/services/local_sync.service.dart';
+import 'package:immich_mobile/domain/services/store.service.dart';
 import 'package:immich_mobile/domain/services/sync_linked_album.service.dart';
 import 'package:immich_mobile/domain/services/sync_stream.service.dart';
 import 'package:immich_mobile/infrastructure/repositories/settings.repository.dart';
+import 'package:immich_mobile/infrastructure/repositories/store.repository.dart';
 import 'package:immich_mobile/providers/infrastructure/sync.provider.dart';
 import 'package:immich_mobile/providers/user.provider.dart';
 import 'package:immich_mobile/services/background_upload.service.dart';
@@ -98,9 +101,17 @@ void main() {
   });
 
   group('onAndroidUpload', () {
-    setUp(() {
+    setUp(() async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       when(() => mockRemoteSyncService.sync()).thenAnswer((_) async => true);
+      await StoreRepository(db).deleteValue(StoreKey.deferredBackupAssetIds);
+      await StoreService.init(storeRepository: StoreRepository(db), listenUpdates: false);
+    });
+
+    tearDown(() async {
+      try {
+        await StoreService.I.dispose();
+      } on UnsupportedError catch (_) {}
     });
 
     tearDown(() => debugDefaultTargetPlatformOverride = TargetPlatform.iOS);
@@ -112,9 +123,49 @@ void main() {
           any(),
           callbacks: any(named: 'callbacks'),
           useSequentialUpload: true,
+          deferredAssetIds: any(named: 'deferredAssetIds'),
         ),
       ).thenAnswer((invocation) => uploads(invocation.namedArguments[#callbacks] as UploadCallbacks));
     }
+
+    Future<String?> readDeferredUploads() async {
+      final store = await StoreService.create(storeRepository: StoreRepository(db), listenUpdates: false);
+      return store.tryGet(StoreKey.deferredBackupAssetIds);
+    }
+
+    test('remembers the file stopped by the time limit', () async {
+      fakeAsync((async) {
+        stubUploads((callbacks) async {
+          callbacks.onProgress?.call('local-1', 'IMG_1.jpg', 1, 1);
+          callbacks.onSuccess?.call('local-1', 'remote-1');
+          callbacks.onProgress?.call('local-big', 'big.mp4', 1, 10);
+          await Future<void>.delayed(const Duration(minutes: 30));
+        });
+
+        unawaited(sut.onAndroidUpload(20));
+        async.elapse(const Duration(minutes: 31));
+      });
+
+      expect(await readDeferredUploads(), '["local-big"]');
+    });
+
+    test('uploads the files stopped by the time limit after the others', () async {
+      await StoreService.I.put(StoreKey.deferredBackupAssetIds, '["local-big"]');
+      stubUploads((callbacks) async => callbacks.onSuccess?.call('local-big', 'remote-big'));
+
+      await sut.onAndroidUpload(20);
+
+      verify(
+        () => mockForegroundUploadService.uploadCandidates(
+          any(),
+          any(),
+          callbacks: any(named: 'callbacks'),
+          useSequentialUpload: true,
+          deferredAssetIds: {'local-big'},
+        ),
+      ).called(1);
+      expect(await readDeferredUploads(), '[]');
+    });
 
     test('syncs again and adds the uploads to their albums when the run ends', () async {
       stubUploads((callbacks) async => callbacks.onSuccess?.call('local-1', 'remote-1'));
